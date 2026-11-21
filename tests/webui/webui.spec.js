@@ -172,6 +172,41 @@ test('configuration page creates, updates and deletes a node through the real AP
   await expect(page.locator('#configItemList')).not.toContainText('web-e2e-node-updated');
 });
 
+test('refreshing the configuration keeps the selected node in edit mode', async ({ page }) => {
+  await page.locator('#navTabs button[data-tab="config"]').click();
+  await page.locator('#adminPassword').fill('test-token');
+  await page.locator('#adminLogin button[type="submit"]').click();
+  await expect(page.locator('#configItemList .config-row').first()).toBeVisible();
+  await page.locator('#configItemList .config-row').first().click();
+  await expect(page.locator('#configEditorTitle')).toHaveText('编辑节点');
+
+  await page.locator('#refreshConfigBtn').click();
+  await expect(page.locator('#configEditorTitle')).toHaveText('编辑节点');
+  await expect(page.locator('#configForm [name="username"]')).toHaveValue('s01');
+});
+
+test('adding a node with an existing username switches to editing it', async ({ page }) => {
+  await page.locator('#navTabs button[data-tab="config"]').click();
+  await page.locator('#adminPassword').fill('test-token');
+  await page.locator('#adminLogin button[type="submit"]').click();
+  await expect(page.locator('#configItemList .config-row').first()).toBeVisible();
+
+  await page.locator('#addConfigItemBtn').click();
+  await expect(page.locator('#configEditorTitle')).toHaveText('新增节点');
+  await page.locator('#configForm [name="username"]').fill('s01');
+  await page.locator('#configForm [name="name"]').fill('duplicate-attempt');
+  await page.locator('#configForm [name="type"]').fill('kvm');
+  await page.locator('#configForm [name="host"]').fill('dup-host');
+  await page.locator('#configForm [name="location"]').fill('TEST');
+  await page.locator('#configForm [name="password"]').fill('dup-pass');
+  await page.locator('#configForm button[type="submit"]').click();
+
+  await expect(page.locator('#adminStatus')).toContainText('已存在');
+  await expect(page.locator('#configEditorTitle')).toHaveText('编辑节点');
+  await expect(page.locator('#configForm [name="username"]')).toHaveValue('s01');
+  await expect(page.locator('#configForm [name="name"]')).toHaveValue('fixture-node');
+});
+
 test.describe('mobile layout', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 

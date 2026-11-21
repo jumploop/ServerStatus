@@ -852,7 +852,7 @@ async function loadConfig(){
   setAdminLoggedIn(true);
   setAdminStatus('已登录管理 API，配置可编辑。', 'ok');
   renderConfigList();
-  renderConfigEditor();
+  renderConfigEditor(configItems()[S.admin.selectedIndex]);
 }
 function setAdminLoggedIn(connected){
   S.admin.connected = connected;
@@ -870,6 +870,7 @@ function setAdminLoggedIn(connected){
 const CONFIG_TYPES = {
   servers: {
     label: '节点',
+    idField: 'username',
     addLabel: '新增节点',
     empty: '暂无节点配置',
     searchPlaceholder: '节点名 / 用户名 / 位置 / 主机名',
@@ -891,6 +892,7 @@ const CONFIG_TYPES = {
   },
   monitors: {
     label: '监测',
+    idField: 'name',
     addLabel: '新增监测',
     empty: '暂无服务监测',
     searchPlaceholder: '名称 / 地址 / 类型',
@@ -908,6 +910,7 @@ const CONFIG_TYPES = {
   },
   sslcerts: {
     label: '证书',
+    idField: 'name',
     addLabel: '新增证书',
     empty: '暂无证书配置',
     searchPlaceholder: '名称 / 域名',
@@ -926,6 +929,7 @@ const CONFIG_TYPES = {
   },
   watchdog: {
     label: '告警',
+    idField: 'name',
     addLabel: '新增告警',
     empty: '暂无告警规则',
     searchPlaceholder: '名称 / 规则',
@@ -1160,8 +1164,9 @@ function formConfigItem(){
 }
 function configItemPath(key, index){
   if(index < 0) return `/api/${key}`;
+  const def = CONFIG_TYPES[key] || CONFIG_TYPES.servers;
   const current = configItems()[index] || {};
-  const id = key === 'servers' ? current.username : String(index);
+  const id = current[def.idField];
   return `/api/${key}/${encodeURIComponent(id || String(index))}`;
 }
 async function saveConfigItem(key, index, item){
@@ -1296,6 +1301,14 @@ function bindAdmin(){
     const key = S.admin.selectedType;
     const item = formConfigItem();
     const index = S.admin.selectedIndex;
+    if(index < 0){
+      const duplicate = configItems().findIndex(existing => existing?.[def.idField] === item[def.idField]);
+      if(duplicate >= 0){
+        selectConfigItem(duplicate);
+        setAdminStatus(`${def.label} ${item[def.idField]} 已存在，已切换到该${def.label}，请修改后保存。`, 'err');
+        return;
+      }
+    }
     try{
       await saveConfigItem(key, index, item);
       if(index < 0) S.admin.queries[key] = '';

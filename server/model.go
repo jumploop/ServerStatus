@@ -242,7 +242,7 @@ func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIE
 				}
 				username := item["username"].(string)
 				if _, duplicate := seen[username]; duplicate {
-					return nil, RuntimeConfig{}, &APIError{Status: 409, Message: "duplicate server username", Details: map[string]any{"username": username}}
+					return nil, RuntimeConfig{}, &APIError{Status: 409, Message: "duplicate server username: " + username, Details: map[string]any{"username": username}}
 				}
 				seen[username] = struct{}{}
 			}
