@@ -9,6 +9,16 @@
       "password": "fixture-password",
       "monthstart": 1,
       "disabled": false
+    },
+    {
+      "username": "s02",
+      "name": "fixture-node-2",
+      "type": "kvm",
+      "host": "fixture-host-2",
+      "location": "CN",
+      "password": "fixture-pass-2",
+      "monthstart": 1,
+      "disabled": false
     }
   ],
   "monitors": [],

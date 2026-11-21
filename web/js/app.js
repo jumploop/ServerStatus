@@ -1301,13 +1301,18 @@ function bindAdmin(){
     const key = S.admin.selectedType;
     const item = formConfigItem();
     const index = S.admin.selectedIndex;
-    if(index < 0){
-      const duplicate = configItems().findIndex(existing => existing?.[def.idField] === item[def.idField]);
-      if(duplicate >= 0){
-        selectConfigItem(duplicate);
-        setAdminStatus(`${def.label} ${item[def.idField]} 已存在，已切换到该${def.label}，请修改后保存。`, 'err');
-        return;
-      }
+    const idValue = item[def.idField];
+    const idLabel = def.idField === 'username' ? '用户名' : '名称';
+    const conflict = configItems().findIndex((existing, i) => i !== index && existing?.[def.idField] === idValue);
+    if(conflict >= 0){
+      selectConfigItem(conflict);
+      setAdminStatus(`${idLabel} ${idValue} 已存在，已切换到该${def.label}，请修改后保存。`, 'err');
+      return;
+    }
+    if(index >= 0){
+      const currentId = configItems()[index]?.[def.idField];
+      const renameHint = def.idField === 'username' ? '修改后客户端需要用新用户名登录。' : '';
+      if(idValue !== currentId && !confirm(`确定将${def.label}「${currentId}」的${idLabel}改为「${idValue}」？${renameHint}`)) return;
     }
     try{
       await saveConfigItem(key, index, item);
@@ -1316,7 +1321,10 @@ function bindAdmin(){
       renderConfigList();
       renderConfigEditor(configItems()[S.admin.selectedIndex]);
       setAdminStatus(`${def.label}配置已保存并重载。`, 'ok');
-    }catch(err){ setAdminStatus('保存失败：' + err.message, 'err'); }
+    }catch(err){
+      const duplicate = /^duplicate server username: (.+)$/.exec(err.message);
+      setAdminStatus(duplicate ? `用户名 ${duplicate[1]} 已存在，请刷新配置后重试。` : '保存失败：' + err.message, 'err');
+    }
   });
   $('deleteConfigItemBtn').addEventListener('click', async () => {
     const def = activeConfigDef();

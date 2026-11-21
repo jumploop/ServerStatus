@@ -207,6 +207,21 @@ test('adding a node with an existing username switches to editing it', async ({ 
   await expect(page.locator('#configForm [name="name"]')).toHaveValue('fixture-node');
 });
 
+test('editing a node to an existing username switches to that node', async ({ page }) => {
+  await page.locator('#navTabs button[data-tab="config"]').click();
+  await page.locator('#adminPassword').fill('test-token');
+  await page.locator('#adminLogin button[type="submit"]').click();
+  await expect(page.locator('#configItemList .config-row').first()).toBeVisible();
+
+  await page.locator('#configItemList .config-row').first().click();
+  await expect(page.locator('#configForm [name="username"]')).toHaveValue('s01');
+  await page.locator('#configForm [name="username"]').fill('s02');
+  await page.locator('#configForm button[type="submit"]').click();
+
+  await expect(page.locator('#adminStatus')).toContainText('用户名 s02 已存在');
+  await expect(page.locator('#configForm [name="name"]')).toHaveValue('fixture-node-2');
+});
+
 test.describe('mobile layout', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
