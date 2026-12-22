@@ -40,15 +40,26 @@ jobs:
           sh -n tests/run-webui-server.sh tests/docker-smoke.sh
           bash -n clients/install.sh
           bash -n status.sh
+          bash tests/native-status.sh
           node --check web/js/app.js
           node --check tests/webui/webui.spec.js
           node --check playwright.config.js
 
       - name: Test WebUI in Chromium
+        id: webui
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
           pnpm test:webui
+
+      - name: Save failed Chromium traces
+        if: failure() && steps.webui.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-failure-traces
+          path: output/playwright/results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Validate compose files
         run: |
@@ -67,10 +78,10 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build client image for AMD64 and ARM64
+      - name: Build client image for AMD64, ARM64 and ARMv7
         run: |
           docker buildx build \
-            --platform linux/amd64,linux/arm64 \
+            --platform linux/amd64,linux/arm64,linux/arm/v7 \
             --file Dockerfile.client \
             --output type=cacheonly \
             .

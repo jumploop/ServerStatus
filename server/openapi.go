@@ -3,6 +3,10 @@ package main
 import "strings"
 
 func openAPISpec() map[string]any {
+	configRevisionHeader := map[string]any{
+		"name": "X-Config-Revision", "in": "header", "schema": map[string]any{"type": "string"},
+		"description": "可选。提供读取配置时的 revision，配置已变化时返回 HTTP 412。",
+	}
 	paths := map[string]any{
 		"/api/health": map[string]any{
 			"get": publicOperation("health", "服务健康状态", objectResponse("Go 服务、Agent TCP 与配置状态")),
@@ -27,7 +31,7 @@ func openAPISpec() map[string]any {
 		},
 		"/api/config": map[string]any{
 			"get": protectedOperation("getConfig", "读取完整配置", nil, configResponse("200", "配置文档")),
-			"put": protectedOperation("replaceConfig", "整体校验并替换配置", requestBody("Config"), configResponse("200", "已保存并热重载的配置")),
+			"put": withParameters(protectedOperation("replaceConfig", "整体校验并替换配置", requestBody("Config"), configResponse("200", "已保存并热重载的配置")), configRevisionHeader),
 		},
 		"/api/reload": map[string]any{
 			"post": protectedOperation("reloadConfig", "从磁盘热重载配置", nil, objectResponse("重载结果")),
@@ -39,7 +43,7 @@ func openAPISpec() map[string]any {
 			})),
 		},
 		"/api/servers/{username}/reset-traffic": map[string]any{
-			"post": withParameters(protectedOperation("resetServerTraffic", "重置节点本月流量基线", nil, objectResponse("流量重置结果")), pathParameter("username", "节点用户名")),
+			"post": withParameters(protectedOperation("resetServerTraffic", "仅重置已上报方向的本月流量基线", nil, objectResponse("stats.reset_in 和 reset_out 标明重置方向，month_in_after 和 month_out_after 为剩余字节数")), pathParameter("username", "节点用户名"), configRevisionHeader),
 		},
 	}
 
@@ -47,12 +51,9 @@ func openAPISpec() map[string]any {
 		spec := collectionSpecs[key]
 		schemaName := map[string]string{"servers": "Server", "monitors": "Monitor", "sslcerts": "SSLCert", "watchdog": "Watchdog"}[key]
 		operationBase := strings.TrimSuffix(key, "s")
-		if key == "sslcerts" {
-			operationBase = "sslcert"
-		}
 		paths["/api/"+key] = map[string]any{
 			"get":  protectedOperation("list"+titleWord(key), "查询 "+key, nil, collectionResponse(key, schemaName, "配置集合")),
-			"post": protectedOperation("create"+titleWord(operationBase), "新增 "+spec.itemName, requestBody(schemaName), itemResponse("201", spec.itemName, schemaName, "创建结果")),
+			"post": withParameters(protectedOperation("create"+titleWord(operationBase), "新增 "+spec.itemName, requestBody(schemaName), itemResponse("201", spec.itemName, schemaName, "创建结果")), configRevisionHeader),
 		}
 		parameterName := "id"
 		parameterDescription := "数字下标或唯一的 " + spec.idField
@@ -61,8 +62,8 @@ func openAPISpec() map[string]any {
 			parameterDescription = "节点用户名"
 		}
 		paths["/api/"+key+"/{"+parameterName+"}"] = map[string]any{
-			"put":    withParameters(protectedOperation("update"+titleWord(operationBase), "修改 "+spec.itemName, requestBody(schemaName), itemResponse("200", spec.itemName, schemaName, "修改结果")), pathParameter(parameterName, parameterDescription)),
-			"delete": withParameters(protectedOperation("delete"+titleWord(operationBase), "删除 "+spec.itemName, nil, itemResponse("200", "removed", schemaName, "删除结果")), pathParameter(parameterName, parameterDescription)),
+			"put":    withParameters(protectedOperation("update"+titleWord(operationBase), "修改 "+spec.itemName, requestBody(schemaName), itemResponse("200", spec.itemName, schemaName, "修改结果")), pathParameter(parameterName, parameterDescription), configRevisionHeader),
+			"delete": withParameters(protectedOperation("delete"+titleWord(operationBase), "删除 "+spec.itemName, nil, itemResponse("200", "removed", schemaName, "删除结果")), pathParameter(parameterName, parameterDescription), configRevisionHeader),
 		}
 	}
 
@@ -98,8 +99,9 @@ func openAPISchemas() map[string]any {
 	server := map[string]any{
 		"type": "object", "required": collectionSpecs["servers"].required,
 		"properties": map[string]any{
-			"username": stringProperty("唯一客户端用户名"), "name": stringProperty("节点显示名称"),
-			"type": stringProperty("虚拟化或节点类型"), "host": stringProperty("主机标识"),
+			"username": stringProperty("唯一客户端用户名，新增或改名不能包含冒号或斜杠"), "name": stringProperty("节点显示名称"),
+			"traffic_instance": map[string]any{"type": "string", "readOnly": true, "description": "服务端生成的流量账本实例标识，旧节点可以没有此字段"},
+			"type":             stringProperty("虚拟化或节点类型"), "host": stringProperty("主机标识"),
 			"location": stringProperty("位置"), "password": stringProperty("客户端密码"),
 			"monthstart": integerProperty("月流量重置日", 1, 28), "disabled": map[string]any{"type": "boolean", "default": false},
 		},
@@ -175,7 +177,7 @@ func objectResponse(description string) map[string]any {
 }
 
 func configResponse(status, description string) map[string]any {
-	return statusResponse(status, description, map[string]any{"config": schemaRef("Config")})
+	return statusResponse(status, description, map[string]any{"config": schemaRef("Config"), "revision": map[string]any{"type": "string"}})
 }
 
 func collectionResponse(key, schemaName, description string) map[string]any {
@@ -188,6 +190,7 @@ func itemResponse(status, key, schemaName, description string) map[string]any {
 		"reloaded": map[string]any{"type": "boolean", "const": true},
 		"pid":      map[string]any{"type": "integer", "minimum": 1},
 		"config":   schemaRef("Config"),
+		"revision": map[string]any{"type": "string"},
 	})
 }
 

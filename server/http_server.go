@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,7 +21,7 @@ import (
 )
 
 var (
-	version   = "2.0.0"
+	version   = "2.0.2"
 	commit    = "none"
 	buildTime = "unknown"
 )
@@ -47,6 +48,10 @@ func (a *App) HTTPServer() *http.Server {
 
 func (a *App) router() *gin.Engine {
 	router := gin.New()
+	// Keep encoded slashes in a single parameter so legacy logins can be
+	// renamed or removed. QueryUnescape would turn literal '+' into spaces.
+	router.UseEscapedPath = true
+	router.UnescapePathValues = false
 	router.Use(gin.Recovery(), a.securityHeaders(), a.corsMiddleware())
 	if a.opts.Verbose {
 		router.Use(gin.Logger())
@@ -65,8 +70,15 @@ func (a *App) router() *gin.Engine {
 	router.POST("/api/logout", a.logoutHandler)
 
 	api := router.Group("/api", a.authMiddleware())
+	api.Use(func(c *gin.Context) {
+		for i, param := range c.Params {
+			// Gin matched URL.EscapedPath, so percent escapes are valid here.
+			c.Params[i].Value, _ = url.PathUnescape(param.Value)
+		}
+	})
 	api.GET("/config", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true, "config": a.ConfigSnapshot()})
+		state := a.versionedConfig()
+		c.JSON(http.StatusOK, gin.H{"ok": true, "config": state.document, "revision": state.revision})
 	})
 	api.PUT("/config", func(c *gin.Context) {
 		body, apiErr := decodeRequestObject(c)
@@ -74,16 +86,15 @@ func (a *App) router() *gin.Engine {
 			a.writeAPIError(c, apiErr)
 			return
 		}
-		doc, apiErr := a.ReplaceConfig(ConfigDocument(body))
+		state, apiErr := a.replaceConfig(ConfigDocument(body), c.GetHeader("X-Config-Revision"))
 		if apiErr != nil {
 			a.writeAPIError(c, apiErr)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "reloaded": true, "pid": os.Getpid(), "generation": a.generation.Load(), "config": doc})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "reloaded": true, "pid": os.Getpid(), "generation": state.generation, "config": state.document, "revision": state.revision})
 	})
 
-	for _, collection := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
-		key := collection
+	for _, key := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
 		api.GET("/"+key, func(c *gin.Context) { a.getCollectionHandler(c, key) })
 		api.POST("/"+key, func(c *gin.Context) { a.createCollectionHandler(c, key) })
 		api.PUT("/"+key+"/:id", func(c *gin.Context) { a.updateCollectionHandler(c, key) })
@@ -125,7 +136,7 @@ func (a *App) corsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if a.opts.CORSOrigin != "" {
 			c.Header("Access-Control-Allow-Origin", a.opts.CORSOrigin)
-			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Admin-Token, X-Config-Revision")
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			c.Header("Vary", "Origin")
 		}
@@ -320,7 +331,7 @@ func (a *App) createCollectionHandler(c *gin.Context, key string) {
 		a.writeAPIError(c, apiErr)
 		return
 	}
-	doc, apiErr := a.MutateConfig(func(doc ConfigDocument) *APIError {
+	state, apiErr := a.mutateConfig(c.GetHeader("X-Config-Revision"), func(doc ConfigDocument) *APIError {
 		items, _ := doc[key].([]any)
 		doc[key] = append(items, item)
 		return nil
@@ -329,9 +340,9 @@ func (a *App) createCollectionHandler(c *gin.Context, key string) {
 		a.writeAPIError(c, apiErr)
 		return
 	}
-	items, _ := doc[key].([]any)
+	items, _ := state.document[key].([]any)
 	created := items[len(items)-1]
-	c.JSON(http.StatusCreated, gin.H{"ok": true, collectionSpecs[key].itemName: created, "reloaded": true, "pid": os.Getpid(), "config": doc})
+	c.JSON(http.StatusCreated, gin.H{"ok": true, collectionSpecs[key].itemName: created, "reloaded": true, "pid": os.Getpid(), "config": state.document, "revision": state.revision})
 }
 
 func (a *App) updateCollectionHandler(c *gin.Context, key string) {
@@ -345,8 +356,8 @@ func (a *App) updateCollectionHandler(c *gin.Context, key string) {
 		a.writeAPIError(c, &APIError{Status: 400, Message: "item id is required"})
 		return
 	}
-	var updated any
-	doc, apiErr := a.MutateConfig(func(doc ConfigDocument) *APIError {
+	var updatedIndex int
+	state, apiErr := a.mutateConfig(c.GetHeader("X-Config-Revision"), func(doc ConfigDocument) *APIError {
 		items, _ := doc[key].([]any)
 		index, _, findErr := findCollectionItem(items, collectionSpecs[key].idField, id, key != "servers")
 		if findErr != nil {
@@ -356,8 +367,7 @@ func (a *App) updateCollectionHandler(c *gin.Context, key string) {
 			return &APIError{Status: 404, Message: collectionSpecs[key].itemName + " was not found", Details: map[string]any{"id": id}}
 		}
 		items[index] = item
-		doc[key] = items
-		updated = item
+		updatedIndex = index
 		return nil
 	})
 	if apiErr != nil {
@@ -365,14 +375,8 @@ func (a *App) updateCollectionHandler(c *gin.Context, key string) {
 		return
 	}
 	// Return the normalized item from the resulting document.
-	items, _ := doc[key].([]any)
-	if itemMap, ok := updated.(map[string]any); ok {
-		idValue := fmt.Sprint(itemMap[collectionSpecs[key].idField])
-		if index, normalized, _ := findCollectionItem(items, collectionSpecs[key].idField, idValue, key != "servers"); index >= 0 {
-			updated = normalized
-		}
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, collectionSpecs[key].itemName: updated, "reloaded": true, "pid": os.Getpid(), "config": doc})
+	items, _ := state.document[key].([]any)
+	c.JSON(http.StatusOK, gin.H{"ok": true, collectionSpecs[key].itemName: items[updatedIndex], "reloaded": true, "pid": os.Getpid(), "config": state.document, "revision": state.revision})
 }
 
 func (a *App) deleteCollectionHandler(c *gin.Context, key string) {
@@ -382,7 +386,7 @@ func (a *App) deleteCollectionHandler(c *gin.Context, key string) {
 		return
 	}
 	var removed any
-	doc, apiErr := a.MutateConfig(func(doc ConfigDocument) *APIError {
+	state, apiErr := a.mutateConfig(c.GetHeader("X-Config-Revision"), func(doc ConfigDocument) *APIError {
 		items, _ := doc[key].([]any)
 		index, item, findErr := findCollectionItem(items, collectionSpecs[key].idField, id, key != "servers")
 		if findErr != nil {
@@ -399,7 +403,7 @@ func (a *App) deleteCollectionHandler(c *gin.Context, key string) {
 		a.writeAPIError(c, apiErr)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "removed": removed, "reloaded": true, "pid": os.Getpid(), "config": doc})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "removed": removed, "reloaded": true, "pid": os.Getpid(), "config": state.document, "revision": state.revision})
 }
 
 func findCollectionItem(items []any, idField, id string, allowIndex bool) (int, any, *APIError) {
@@ -431,7 +435,7 @@ func (a *App) resetTrafficHandler(c *gin.Context) {
 		a.writeAPIError(c, &APIError{Status: 400, Message: "username is required"})
 		return
 	}
-	result, apiErr := a.ResetTraffic(username)
+	result, apiErr := a.resetTraffic(username, c.GetHeader("X-Config-Revision"))
 	if apiErr != nil {
 		a.writeAPIError(c, apiErr)
 		return
